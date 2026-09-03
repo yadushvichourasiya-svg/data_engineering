@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.env
+!.env.example
+logs/*.log
+data/raw_data/*.json
+data/processed_data/*.json
