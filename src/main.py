@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from extract.api_client import RESOURCE_NAMES, fetch_all_resources
-from load.mysql_loader import finish_etl_run, load_products, load_resource_records, record_api_response, start_etl_run
+from data_quality.quality_checks import run_pre_load_data_quality_checks
+from load.mysql_loader import build_data_warehouse, finish_etl_run, load_products, load_resource_records, record_api_response, start_etl_run
 from transform.cleaner import clean_products
 from utils.logger import PROJECT_ROOT, get_logger
 
@@ -40,13 +41,17 @@ def _remove_old_snapshots(folder: Path) -> None:
 
 def run_pipeline() -> int:
     """Run extract, transform, persist audit snapshots, and load steps."""
-    run_id = start_etl_run()
     resource_data: dict[str, list[dict[str, Any]]] = {}
     cleaned_products: list[dict[str, Any]] = []
+    run_id: int | None = None
     try:
-        logger.info("ETL run %d started. Source API: %s", run_id, DUMMYJSON_BASE_URL)
         resource_data = fetch_all_resources(DUMMYJSON_BASE_URL)
         raw_count = sum(len(records) for records in resource_data.values())
+        cleaned_products = clean_products(resource_data["products"])
+        run_pre_load_data_quality_checks(resource_data, cleaned_products)
+
+        run_id = start_etl_run()
+        logger.info("ETL run %d started. Source API: %s", run_id, DUMMYJSON_BASE_URL)
         loaded = 0
         for resource in RESOURCE_NAMES:
             records = resource_data[resource]
@@ -56,9 +61,9 @@ def run_pipeline() -> int:
             loaded += resource_loaded
             logger.info("ETL run %d | %s: fetched=%d, loaded=%d", run_id, resource, len(records), resource_loaded)
 
-        cleaned_products = clean_products(resource_data["products"])
         _write_snapshot("processed_data", "products", cleaned_products)
         typed_products_loaded = load_products(cleaned_products)
+        build_data_warehouse()
         finish_etl_run(run_id, "SUCCESS", raw_count, raw_count, loaded)
         logger.info(
             "ETL run %d completed: resources=%d, fetched=%d, loaded=%d, typed_products=%d",
@@ -67,8 +72,11 @@ def run_pipeline() -> int:
         return loaded
     except Exception as error:
         raw_count = sum(len(records) for records in resource_data.values())
-        finish_etl_run(run_id, "FAILED", raw_count, len(cleaned_products), 0, str(error)[:65535])
-        logger.exception("ETL run %d failed", run_id)
+        if run_id is not None:
+            finish_etl_run(run_id, "FAILED", raw_count, len(cleaned_products), 0, str(error)[:65535])
+            logger.exception("ETL run %d failed", run_id)
+        else:
+            logger.exception("Pre-load validation failed before the ETL run started")
         raise
 
 

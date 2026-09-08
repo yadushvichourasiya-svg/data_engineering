@@ -10,15 +10,15 @@ orchestrates the scheduled pipeline.
 The `user_analytics` Airflow DAG runs daily and performs the following flow:
 
 ```text
-DummyJSON API -> Extract -> JSON audit snapshots -> MySQL -> Data quality checks -> Superset
+DummyJSON API -> Extract -> Transform -> Data quality checks -> JSON audit snapshots -> MySQL -> Superset
 ```
 
 1. Fetches all records from the public DummyJSON resources: `products`,
    `carts`, `recipes`, `users`, `posts`, `comments`, `todos`, and `quotes`.
-2. Saves raw API responses as timestamped JSON audit files.
-3. Loads every resource into a dedicated MySQL table.
-4. Cleans product data and maintains a typed `products` table for analytics.
-5. Runs post-load data quality checks and records the result in concise log files.
+2. Cleans product data and validates all source and transformed data before loading.
+3. Saves raw API responses as timestamped JSON audit files.
+4. Loads every resource into a dedicated MySQL table.
+5. Maintains a typed `products` table for analytics.
 6. Exposes the MySQL data in Superset for SQL queries, charts, and dashboards.
 
 ## Architecture
@@ -34,17 +34,14 @@ DummyJSON API -> Extract -> JSON audit snapshots -> MySQL -> Data quality checks
 
 ## Data stored in MySQL
 
-The pipeline creates the following source-resource tables, each with the full
-original API record in a `payload` JSON column:
+The pipeline loads source fields into individual relational MySQL columns, not
+into a JSON `payload` column. Base tables use the `dummyjson_` prefix; repeated
+fields such as cart products and product reviews are placed in child tables and
+join back to the base table through `parent_id`.
 
 - `dummyjson_products`
-- `dummyjson_carts`
-- `dummyjson_recipes`
-- `dummyjson_users`
-- `dummyjson_posts`
-- `dummyjson_comments`
-- `dummyjson_todos`
-- `dummyjson_quotes`
+- `dummyjson_carts` and `dummyjson_carts_products`
+- `dummyjson_recipes`, `dummyjson_users`, `dummyjson_posts`, `dummyjson_comments`, `dummyjson_todos`, and `dummyjson_quotes`
 
 It also maintains:
 
@@ -53,6 +50,19 @@ It also maintains:
 - `api_responses` — API extraction audit details
 
 Airflow metadata is stored separately in the `airflow_metadata` database.
+
+## Analytics warehouse
+
+Every successful pipeline run refreshes the `data_warehouse` schema. It contains
+a star schema built from the relational DummyJSON tables:
+
+- `dim_users`, `dim_products`, `dim_categories`, and `dim_date`
+- `fact_sales` at one cart-product line per row
+- `vw_summary`, a dashboard-ready view with total orders, unique customers,
+  units sold, net revenue, and average order value
+
+In Superset, select `data_warehouse` as the schema and add `vw_summary` for KPI
+cards or `fact_sales` with the dimensions for detailed charts.
 
 ## Run locally
 
@@ -86,10 +96,10 @@ docker compose up --build -d superset
 
 ## Data quality checks
 
-After each load, the pipeline verifies that:
+Before each load, the pipeline verifies that:
 
-- Every configured DummyJSON resource table contains records
-- The typed `products` table contains records
+- Every extracted DummyJSON resource contains records
+- The cleaned `products` dataset contains records
 - Product IDs are unique
 - Product titles are present
 - Price and stock are non-negative
