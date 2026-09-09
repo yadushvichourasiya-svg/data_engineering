@@ -72,6 +72,14 @@ Prerequisites: Docker Desktop with Docker Compose enabled.
 docker compose up --build -d
 ```
 
+Airflow's DAG and pipeline source are baked into its image to avoid file I/O
+instability from Windows OneDrive bind mounts. After changing `src/` or `dags/`,
+rebuild the Airflow services:
+
+```powershell
+docker compose up --build -d airflow-scheduler airflow-local
+```
+
 After startup:
 
 - Airflow: `http://localhost:8080`
